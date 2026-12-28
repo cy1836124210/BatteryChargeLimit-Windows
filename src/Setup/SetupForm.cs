@@ -20,7 +20,7 @@ namespace BatteryChargeLimit.Setup
         private const float H = 440f;
 
         private enum Page { Welcome, License, Options, Working, Done, Error }
-        private enum Area { None, Titlebar, Close, Primary, Secondary, CheckLaunch, CheckRemoveData, CheckAccept, CheckDesktop, CheckStartMenu, Retry }
+        private enum Area { None, Titlebar, Close, Primary, Secondary, CheckLaunch, CheckRemoveData, CheckAccept, CheckDesktop, CheckStartMenu, Retry, Browse }
 
         private readonly bool _uninstall;
         private readonly float _scale;
@@ -42,6 +42,9 @@ namespace BatteryChargeLimit.Setup
         private bool _accepted = false;
         private bool _createDesktop = true;
         private bool _createStartMenu = true;
+        private string _installPath = "";
+        private TextBox _pathBox;
+        private bool _syncingPath = false;
 
         private Area _hover = Area.None;
         private Area _pressed = Area.None;
@@ -59,6 +62,7 @@ namespace BatteryChargeLimit.Setup
             if (string.IsNullOrEmpty(_installedVersion)) _installedVersion = "未知版本";
             // Existing users have already accepted the licence in the previous version.
             _accepted = _wasInstalled;
+            _installPath = uninstall ? SetupEngine.ResolveUninstallDir(null) : SetupEngine.ResolveInstallDir(null);
 
             Text = (uninstall ? "卸载 " : "安装 ") + AppInfo.ProductName;
             FormBorderStyle = FormBorderStyle.None;
@@ -85,6 +89,24 @@ namespace BatteryChargeLimit.Setup
             int left = wa.Left + (wa.Width - Width) / 2;
             int top = wa.Top + (wa.Height - Height) / 2;
             Location = new Point(Math.Max(wa.Left, left), Math.Max(wa.Top, top));
+
+            _pathBox = new TextBox();
+            _pathBox.BorderStyle = BorderStyle.None;
+            _pathBox.AutoSize = false;
+            _pathBox.Font = _fonts.Ui(11.6f, FontStyle.Regular);
+            _pathBox.BackColor = Color.White;
+            _pathBox.ForeColor = FluentColors.TextPrimary;
+            _pathBox.MaxLength = 260;
+            _pathBox.Text = _installPath;
+            _pathBox.Visible = false;
+            _pathBox.TabStop = true;
+            _pathBox.TextChanged += delegate
+            {
+                if (!_syncingPath) _installPath = _pathBox.Text;
+            };
+            _pathBox.GotFocus += delegate { Invalidate(); };
+            _pathBox.LostFocus += delegate { Invalidate(); };
+            Controls.Add(_pathBox);
         }
 
         private void LoadArtwork()
@@ -150,6 +172,8 @@ namespace BatteryChargeLimit.Setup
                 }
             };
             _animTimer.Start();
+            PositionPathBox();
+            SyncPathBox();
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
@@ -170,6 +194,19 @@ namespace BatteryChargeLimit.Setup
         private void StartWork()
         {
             if (_working) return;
+            if (!_uninstall)
+            {
+                string normalized;
+                string pathError;
+                if (!SetupEngine.ValidateInstallDir(_installPath, out normalized, out pathError))
+                {
+                    _pathBox.Focus();
+                    _pathBox.SelectAll();
+                    MessageBox.Show(this, pathError, "安装位置无效", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                SetInstallPath(normalized);
+            }
             _working = true;
             _page = Page.Working;
             _progress = 0;
@@ -177,6 +214,7 @@ namespace BatteryChargeLimit.Setup
             _error = "";
             _hover = Area.None;
             _pressed = Area.None;
+            SyncPathBox();
             Invalidate();
             ThreadPool.QueueUserWorkItem(delegate
             {
@@ -184,8 +222,8 @@ namespace BatteryChargeLimit.Setup
                 string error;
                 try
                 {
-                    if (_uninstall) ok = SetupEngine.Uninstall(_removeData, ReportProgress, out error);
-                    else ok = SetupEngine.Install(_createDesktop, _createStartMenu, ReportProgress, out error);
+                    if (_uninstall) ok = SetupEngine.Uninstall(_removeData, _installPath, ReportProgress, out error);
+                    else ok = SetupEngine.Install(_createDesktop, _createStartMenu, _installPath, ReportProgress, out error);
                 }
                 catch (Exception ex)
                 {
@@ -230,6 +268,7 @@ namespace BatteryChargeLimit.Setup
                 _error = string.IsNullOrEmpty(error) ? "未知错误" : error;
                 _page = Page.Error;
             }
+            SyncPathBox();
             Invalidate();
         }
 
@@ -245,7 +284,7 @@ namespace BatteryChargeLimit.Setup
             {
                 if (_launchAfter)
                 {
-                    try { SetupEngine.LaunchApp(); } catch { }
+                    try { SetupEngine.LaunchApp(_installPath); } catch { }
                 }
                 ExitCode = 0;
             }
@@ -264,6 +303,41 @@ namespace BatteryChargeLimit.Setup
             Close();
         }
 
+        private void PositionPathBox()
+        {
+            if (_pathBox == null) return;
+            _pathBox.Bounds = new Rectangle(
+                (int)Math.Round(S(51f)), (int)Math.Round(S(164f)),
+                (int)Math.Round(S(409f)), (int)Math.Round(S(24f)));
+        }
+
+        private void SetInstallPath(string path)
+        {
+            _installPath = path ?? "";
+            if (_pathBox != null && !string.Equals(_pathBox.Text, _installPath, StringComparison.Ordinal))
+            {
+                _syncingPath = true;
+                _pathBox.Text = _installPath;
+                _syncingPath = false;
+            }
+        }
+
+        private void SyncPathBox()
+        {
+            if (_pathBox == null) return;
+            bool show = _page == Page.Options && !_working && !_uninstall;
+            if (show)
+            {
+                PositionPathBox();
+                if (!_pathBox.Focused) SetInstallPath(_installPath);
+                if (!_pathBox.Visible) _pathBox.Visible = true;
+            }
+            else if (_pathBox.Visible)
+            {
+                _pathBox.Visible = false;
+            }
+        }
+
         // ------------------------------------------------------------------ painting
 
         private float S(float v) { return v * _scale; }
@@ -274,8 +348,9 @@ namespace BatteryChargeLimit.Setup
         private RectangleF LaunchCheckRect { get { return R(36f, 270f, 260f, 32f); } }
         private RectangleF RemoveDataCheckRect { get { return R(36f, 250f, 548f, 32f); } }
         private RectangleF AcceptCheckRect { get { return R(36f, 308f, 548f, 32f); } }
-        private RectangleF DesktopCheckRect { get { return R(36f, 200f, 548f, 32f); } }
-        private RectangleF StartMenuCheckRect { get { return R(36f, 234f, 548f, 32f); } }
+        private RectangleF DesktopCheckRect { get { return R(36f, 220f, 548f, 34f); } }
+        private RectangleF StartMenuCheckRect { get { return R(36f, 254f, 548f, 34f); } }
+        private RectangleF BrowseRect { get { return R(480f, 158f, 100f, 34f); } }
 
         protected override void OnPaintBackground(PaintEventArgs e) { }
 
@@ -383,7 +458,7 @@ namespace BatteryChargeLimit.Setup
                 FluentColors.TextSecondary, S(40f), S(132f), S(540f), S(20f));
             DrawFeature(g, 160f, "六档充电上限（40 / 50 / 60 / 70 / 80 / 100%）与固件回读校验");
             DrawFeature(g, 184f, "自动守护：开机、唤醒或电源切换后自动恢复设定值");
-            DrawFeature(g, 208f, "安装到 " + Paths.InstallDir + "，并注册后台守护服务");
+            DrawFeature(g, 208f, "可自选安装目录，并注册后台守护服务");
             DrawFeature(g, 232f, "创建桌面与开始菜单快捷方式，支持从“应用”中卸载");
             FluentGfx.TextLeft(g, "安装程序需要管理员权限，仅用于写入系统服务与快捷方式。", _fonts.Ui(10.9f, FontStyle.Regular),
                 FluentColors.TextTertiary, S(68f), S(256f), S(510f), S(18f));
@@ -442,29 +517,41 @@ namespace BatteryChargeLimit.Setup
         {
             DrawHeader(g, "安装选项", "确认安装位置并选择要创建的快捷方式。", "logo");
             FluentGfx.TextLeft(g, "安装位置", _fonts.Ui(11.2f, FontStyle.Regular), FluentColors.TextSecondary, S(40f), S(136f), S(160f), S(20f));
-            FluentGfx.TextLeft(g, Paths.InstallDir, _fonts.Ui(12f, FontStyle.Bold), FluentColors.TextPrimary, S(40f), S(160f), S(540f), S(22f));
-            FluentGfx.TextLeft(g, "位置固定，便于后台守护服务稳定启动与升级。所需空间约 4 MB。", _fonts.Ui(10.9f, FontStyle.Regular),
+
+            RectangleF field = R(40f, 158f, 430f, 34f);
+            FluentGfx.FillRounded(g, field, S(4f), Color.White);
+            FluentGfx.StrokeRounded(g, field, S(4f),
+                _pathBox != null && _pathBox.Focused ? FluentColors.Accent : FluentColors.ControlBorder,
+                Math.Max(1f, _scale));
+            if (_pathBox == null || !_pathBox.Visible)
+            {
+                // Fallback when the native edit control is not shown.
+                FluentGfx.TextLeft(g, _installPath, _fonts.Ui(11.6f, FontStyle.Regular), FluentColors.TextPrimary,
+                    S(51f), S(164f), S(409f), S(24f));
+            }
+            DrawButton(g, BrowseRect, "浏览…", false, Area.Browse);
+            FluentGfx.TextLeft(g, "可直接编辑路径或点“浏览…”选择文件夹，所需空间约 4 MB。", _fonts.Ui(10.9f, FontStyle.Regular),
                 FluentColors.TextTertiary, S(40f), S(184f), S(540f), S(18f));
 
             bool hoverDesktop = _hover == Area.CheckDesktop;
-            DrawCheckBox(g, 46f, 214f, _createDesktop, hoverDesktop);
+            DrawCheckBox(g, 46f, 228f, _createDesktop, hoverDesktop);
             FluentGfx.TextLeft(g, "创建桌面快捷方式", _fonts.Ui(12f, FontStyle.Regular), FluentColors.TextPrimary,
-                S(76f), S(207f), S(480f), S(32f));
+                S(76f), S(221f), S(480f), S(32f));
             bool hoverStart = _hover == Area.CheckStartMenu;
-            DrawCheckBox(g, 46f, 248f, _createStartMenu, hoverStart);
+            DrawCheckBox(g, 46f, 262f, _createStartMenu, hoverStart);
             FluentGfx.TextLeft(g, "创建开始菜单快捷方式", _fonts.Ui(12f, FontStyle.Regular), FluentColors.TextPrimary,
-                S(76f), S(241f), S(480f), S(32f));
+                S(76f), S(255f), S(480f), S(32f));
 
-            RectangleF infoBar = R(40f, 292f, 540f, 56f);
+            RectangleF infoBar = R(40f, 296f, 540f, 62f);
             FluentGfx.DrawInfoBar(g, infoBar, _scale);
             FluentIcons.Info(g, S(58f), S(310f), S(18f), FluentColors.Accent, S(1.5f));
             string line1 = _wasInstalled
-                ? "检测到已安装版本 " + _installedVersion + "，将更新程序并保留现有设置。"
+                ? "检测到已安装 " + _installedVersion + "，确认位置后点击“更新”。"
                 : "首次安装默认充电上限为 80%，可在应用中随时更改。";
             FluentGfx.TextLeft(g, line1, _fonts.Ui(11.1f, FontStyle.Regular), Color.FromArgb(64, 64, 64),
                 S(76f), S(300f), S(490f), S(20f));
-            FluentGfx.TextLeft(g, "桌面 / 开始菜单快捷方式可在卸载时一并移除。", _fonts.Ui(11.1f, FontStyle.Regular),
-                Color.FromArgb(64, 64, 64), S(76f), S(321f), S(490f), S(20f));
+            FluentGfx.TextLeft(g, "更改目录会迁移本软件；卸载只删除本软件文件，不删除其它内容。", _fonts.Ui(11.1f, FontStyle.Regular),
+                Color.FromArgb(64, 64, 64), S(76f), S(322f), S(490f), S(20f));
 
             DrawButton(g, PrimaryRect, _wasInstalled ? "更新" : "安装", true, Area.Primary);
             DrawButton(g, SecondaryRect, "上一步", false, Area.Secondary);
@@ -519,7 +606,7 @@ namespace BatteryChargeLimit.Setup
             else
             {
                 DrawHeader(g, "安装完成", AppInfo.ProductName + " " + AppInfo.Version + " 已安装，后台守护服务正在运行。", "ok");
-                FluentGfx.TextLeft(g, "程序位置：" + Paths.InstallDir, _fonts.Ui(11.8f, FontStyle.Regular), FluentColors.TextPrimary,
+                FluentGfx.TextLeft(g, "程序位置：" + _installPath, _fonts.Ui(11.8f, FontStyle.Regular), FluentColors.TextPrimary,
                     S(40f), S(144f), S(540f), S(22f));
                 string shortcutText;
                 if (_createDesktop && _createStartMenu) shortcutText = "桌面和开始菜单已创建“" + AppInfo.ProductName + "”快捷方式。";
@@ -643,8 +730,9 @@ namespace BatteryChargeLimit.Setup
             if (_page == Page.License && InRect(x, y, 36f, 308f, 548f, 32f)) return Area.CheckAccept;
             if (_page == Page.Options)
             {
-                if (InRect(x, y, 36f, 200f, 548f, 32f)) return Area.CheckDesktop;
-                if (InRect(x, y, 36f, 234f, 548f, 32f)) return Area.CheckStartMenu;
+                if (InRect(x, y, 480f, 158f, 100f, 34f)) return Area.Browse;
+                if (InRect(x, y, 36f, 220f, 548f, 34f)) return Area.CheckDesktop;
+                if (InRect(x, y, 36f, 254f, 548f, 34f)) return Area.CheckStartMenu;
             }
             if (_page == Page.Done && !_uninstall && InRect(x, y, 36f, 270f, 260f, 32f)) return Area.CheckLaunch;
             return Area.None;
@@ -664,6 +752,7 @@ namespace BatteryChargeLimit.Setup
                     if (_page == Page.License) { _hover = Area.None; _pressed = Area.None; _page = Page.Welcome; Invalidate(); }
                     else if (_page == Page.Options) { _hover = Area.None; _pressed = Area.None; _page = Page.License; Invalidate(); }
                     else RequestClose();
+                    SyncPathBox();
                     break;
                 case Area.Primary:
                     if (_page == Page.Welcome) { _hover = Area.None; _pressed = Area.None; _page = Page.License; Invalidate(); }
@@ -671,6 +760,7 @@ namespace BatteryChargeLimit.Setup
                     else if (_page == Page.Options) StartWork();
                     else if (_page == Page.Done) Finish();
                     else if (_page == Page.Error) StartWork();
+                    SyncPathBox();
                     break;
                 case Area.Retry:
                     StartWork();
@@ -695,6 +785,34 @@ namespace BatteryChargeLimit.Setup
                     _createStartMenu = !_createStartMenu;
                     Invalidate();
                     break;
+                case Area.Browse:
+                    BrowseForInstallDir();
+                    break;
+            }
+        }
+
+        private void BrowseForInstallDir()
+        {
+            using (FolderBrowserDialog dialog = new FolderBrowserDialog())
+            {
+                dialog.Description = "选择 " + AppInfo.ProductName + " 的安装文件夹";
+                dialog.ShowNewFolderButton = true;
+                try
+                {
+                    if (!string.IsNullOrEmpty(_installPath) && Directory.Exists(_installPath)) dialog.SelectedPath = _installPath;
+                    else
+                    {
+                        string parent = Path.GetDirectoryName(_installPath);
+                        if (!string.IsNullOrEmpty(parent) && Directory.Exists(parent)) dialog.SelectedPath = parent;
+                    }
+                }
+                catch { }
+                if (dialog.ShowDialog(this) == DialogResult.OK && !string.IsNullOrEmpty(dialog.SelectedPath))
+                {
+                    SetInstallPath(dialog.SelectedPath);
+                    SyncPathBox();
+                    Invalidate();
+                }
             }
         }
 
@@ -761,10 +879,12 @@ namespace BatteryChargeLimit.Setup
                 else if (_page == Page.Options) StartWork();
                 else if (_page == Page.Done) Finish();
                 else if (_page == Page.Error) StartWork();
+                SyncPathBox();
                 return true;
             }
             if (key == Keys.Space)
             {
+                if (_pathBox != null && _pathBox.Focused) return base.ProcessCmdKey(ref msg, keyData);
                 if (_page == Page.Done && !_uninstall) { _launchAfter = !_launchAfter; Invalidate(); return true; }
                 if (_page == Page.License) { _accepted = !_accepted; Invalidate(); return true; }
                 if (_page == Page.Options) { _createDesktop = !_createDesktop; Invalidate(); return true; }

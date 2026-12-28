@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Text;
 using System.Web.Script.Serialization;
+using Microsoft.Win32;
 
 namespace BatteryChargeLimit.Core
 {
@@ -25,10 +26,35 @@ namespace BatteryChargeLimit.Core
         public static readonly string LogPath = Path.Combine(DataDir, "guard.log");
         public static readonly string InstallLogPath = Path.Combine(DataDir, "install.log");
 
-        public static readonly string InstallDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "BatteryChargeLimit");
+        // The installer can put the program in any directory; keep the chosen
+        // location in the standard uninstall entry so every process (GUI, service
+        // helper, Setup) resolves the same folder.
+        public static readonly string InstallDir = ResolveInstallDir();
         public static readonly string InstallExe = Path.Combine(InstallDir, "BatteryChargeLimit.exe");
         public static readonly string InstallCli = Path.Combine(InstallDir, "bcl.exe");
+
+        private static string ResolveInstallDir()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.LocalMachine.OpenSubKey(
+                    @"Software\Microsoft\Windows\CurrentVersion\Uninstall\BatteryChargeLimit"))
+                {
+                    if (key != null)
+                    {
+                        string dir = key.GetValue("InstallLocation") as string;
+                        if (!string.IsNullOrWhiteSpace(dir))
+                        {
+                            string full = Path.GetFullPath(dir.Trim().Trim('"'));
+                            if (full.Length > 3) full = full.TrimEnd('\\', '/');
+                            return full;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "BatteryChargeLimit");
+        }
 
         public static void EnsureDataDir()
         {

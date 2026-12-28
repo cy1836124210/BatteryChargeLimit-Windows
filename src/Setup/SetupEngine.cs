@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -14,8 +13,10 @@ using BatteryChargeLimit.Core;
 namespace BatteryChargeLimit.Setup
 {
     /// <summary>
-    /// Self-contained installer engine: payload is embedded in the Setup exe, so no
-    /// PowerShell script, archive or network access is needed on the target machine.
+    /// Self-contained installer engine. The payload (app, CLI, LICENSE, DISCLAIMER) is
+    /// embedded in the Setup exe, so no archive or network access is needed. The target
+    /// directory is chosen by the user (--dir for silent mode) and recorded in the
+    /// standard uninstall entry so every component resolves the same location.
     /// </summary>
     internal static class SetupEngine
     {
@@ -25,6 +26,14 @@ namespace BatteryChargeLimit.Setup
         private const string PayloadCli = "Payload.bcl.exe";
         private const string PayloadLicense = "Payload.LICENSE";
         private const string PayloadDisclaimer = "Payload.DISCLAIMER.md";
+
+        // Files the installer itself owns. Uninstall removes only these, never other
+        // files a user may have placed in the chosen installation folder.
+        private static readonly string[] OwnedFileNames = new string[]
+        {
+            "BatteryChargeLimit.exe", "bcl.exe", SetupExeName, "LICENSE", "DISCLAIMER.md"
+        };
+
         private static bool _logDisabled = false;
 
         public static string SetupLogPath
@@ -45,13 +54,150 @@ namespace BatteryChargeLimit.Setup
             try { progress(percent, text); } catch { }
         }
 
+        // ------------------------------------------------------------------ path helpers
+
+        public static string DefaultInstallDir
+        {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "BatteryChargeLimit"); }
+        }
+
+        /// <summary>InstallLocation saved by a previous installation, or empty.</summary>
+        public static string GetRegisteredInstallDir()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.LocalMachine.OpenSubKey(UninstallRegistryPath))
+                {
+                    if (key != null)
+                    {
+                        string dir = key.GetValue("InstallLocation") as string;
+                        if (!string.IsNullOrWhiteSpace(dir))
+                        {
+                            string trimmed = dir.Trim().Trim('"');
+                            try { trimmed = NormalizeDir(Path.GetFullPath(trimmed)); } catch { }
+                            return trimmed;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        /// <summary>
+        /// Validates a user-entered directory. Returns a normalized absolute path
+        /// without a trailing separator (except for a drive root, which is rejected).
+        /// </summary>
+        public static bool ValidateInstallDir(string raw, out string normalized, out string error)
+        {
+            normalized = "";
+            error = "";
+            string s = (raw ?? "").Trim().Trim('"').Trim();
+            if (s.Length == 0) { error = "安装目录不能为空，请输入一个文件夹路径。"; return false; }
+            if (s.Length > 180) { error = "安装路径过长，请选择较短的路径。"; return false; }
+
+            string full;
+            try { full = Path.GetFullPath(s); }
+            catch (Exception ex) { error = "安装路径格式无效：" + ex.Message; return false; }
+
+            if (!Path.IsPathRooted(s)) { error = "请输入完整的绝对路径，例如 D:\\software\\UserApps\\BatteryChargeLimit。"; return false; }
+            string root = Path.GetPathRoot(full);
+            string trimmed = full.Length > root.Length ? full.TrimEnd('\\', '/') : full;
+            if (string.Equals(trimmed.TrimEnd('\\', '/'), root.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
+            {
+                error = "不能直接安装到磁盘根目录，请选择一个子文件夹。";
+                return false;
+            }
+            if (File.Exists(trimmed)) { error = "目标路径是一个文件，请选择文件夹。"; return false; }
+
+            string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            if (!string.IsNullOrEmpty(windows) && (IsSameDir(trimmed, windows) || IsUnder(trimmed, windows)))
+            {
+                error = "不能安装到 Windows 系统目录，请选择其它文件夹。";
+                return false;
+            }
+            string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            string programFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+            if (IsSameDir(trimmed, programFiles) || IsSameDir(trimmed, programFilesX86))
+            {
+                error = "不能直接安装到 Program Files 根目录，请使用其下的子文件夹。";
+                return false;
+            }
+            normalized = trimmed;
+            return true;
+        }
+
+        /// <summary>Directory used for a new installation when no explicit path was supplied.</summary>
+        public static string ResolveInstallDir(string requested)
+        {
+            string normalized;
+            string error;
+            if (!string.IsNullOrWhiteSpace(requested) && ValidateInstallDir(requested, out normalized, out error)) return normalized;
+            string registered = GetRegisteredInstallDir();
+            if (registered.Length > 0) return registered;
+            return DefaultInstallDir;
+        }
+
+        public static string ResolveUninstallDir(string requested)
+        {
+            string normalized;
+            string error;
+            if (!string.IsNullOrWhiteSpace(requested) && ValidateInstallDir(requested, out normalized, out error)) return normalized;
+            string registered = GetRegisteredInstallDir();
+            if (registered.Length > 0) return registered;
+            string exeDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+            if (!string.IsNullOrEmpty(exeDir) && File.Exists(Path.Combine(exeDir, "BatteryChargeLimit.exe"))) return NormalizeDir(exeDir);
+            return DefaultInstallDir;
+        }
+
+        private static string NormalizeDir(string full)
+        {
+            try
+            {
+                string root = Path.GetPathRoot(full);
+                full = Path.GetFullPath(full);
+                if (root != null && full.Length > root.Length) full = full.TrimEnd('\\', '/');
+                return full;
+            }
+            catch { return full; }
+        }
+
+        private static string NormalizeForCompare(string path)
+        {
+            try
+            {
+                string full = Path.GetFullPath(path ?? "");
+                if (full.Length > 3) full = full.TrimEnd('\\', '/');
+                return full;
+            }
+            catch { return path ?? ""; }
+        }
+
+        private static bool IsSameDir(string a, string b)
+        {
+            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
+            return string.Equals(NormalizeForCompare(a), NormalizeForCompare(b), StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsUnder(string child, string parent)
+        {
+            if (string.IsNullOrEmpty(child) || string.IsNullOrEmpty(parent)) return false;
+            string c = NormalizeForCompare(child);
+            string p = NormalizeForCompare(parent);
+            return c.StartsWith(p + "\\", StringComparison.OrdinalIgnoreCase);
+        }
+
         // ------------------------------------------------------------------ detection
 
         public static bool IsInstalled()
         {
             try
             {
-                if (File.Exists(Paths.InstallExe)) return true;
+                string registered = GetRegisteredInstallDir();
+                if (registered.Length > 0 && File.Exists(Path.Combine(registered, "BatteryChargeLimit.exe"))) return true;
+                if (File.Exists(Path.Combine(DefaultInstallDir, "BatteryChargeLimit.exe"))) return true;
+                string exeDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+                if (!string.IsNullOrEmpty(exeDir) && File.Exists(Path.Combine(exeDir, "BatteryChargeLimit.exe"))) return true;
                 bool running;
                 if (BatteryChargeLimit.Core.ServiceInstaller.IsInstalled(out running)) return true;
                 using (RegistryKey key = Registry.LocalMachine.OpenSubKey(UninstallRegistryPath))
@@ -77,16 +223,25 @@ namespace BatteryChargeLimit.Setup
                 }
             }
             catch { }
-            try
+            string[] candidates = new string[]
             {
-                if (File.Exists(Paths.InstallExe))
+                Path.Combine(GetRegisteredInstallDir(), "BatteryChargeLimit.exe"),
+                Path.Combine(DefaultInstallDir, "BatteryChargeLimit.exe"),
+                Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), "BatteryChargeLimit.exe")
+            };
+            foreach (string candidate in candidates)
+            {
+                try
                 {
-                    FileVersionInfo info = FileVersionInfo.GetVersionInfo(Paths.InstallExe);
-                    if (!string.IsNullOrEmpty(info.ProductVersion)) return info.ProductVersion;
-                    if (!string.IsNullOrEmpty(info.FileVersion)) return info.FileVersion;
+                    if (!string.IsNullOrEmpty(candidate) && File.Exists(candidate))
+                    {
+                        FileVersionInfo info = FileVersionInfo.GetVersionInfo(candidate);
+                        if (!string.IsNullOrEmpty(info.ProductVersion)) return info.ProductVersion;
+                        if (!string.IsNullOrEmpty(info.FileVersion)) return info.FileVersion;
+                    }
                 }
+                catch { }
             }
-            catch { }
             return "";
         }
 
@@ -98,14 +253,33 @@ namespace BatteryChargeLimit.Setup
 
         // ------------------------------------------------------------------ install
 
-        public static bool Install(bool createDesktopShortcut, bool createStartMenuShortcut, Action<int, string> progress, out string error)
+        public static bool Install(bool createDesktopShortcut, bool createStartMenuShortcut, string requestedInstallDir, Action<int, string> progress, out string error)
         {
             error = "";
             _logDisabled = false;
             try
             {
+                string installDir;
+                if (string.IsNullOrWhiteSpace(requestedInstallDir))
+                {
+                    installDir = ResolveInstallDir(null);
+                }
+                else if (!ValidateInstallDir(requestedInstallDir, out installDir, out error))
+                {
+                    Log("ERROR", "安装目录无效：" + error);
+                    return false;
+                }
+
+                string previousDir = GetRegisteredInstallDir();
+                if (previousDir.Length == 0)
+                {
+                    string defaultExe = Path.Combine(DefaultInstallDir, "BatteryChargeLimit.exe");
+                    if (File.Exists(defaultExe)) previousDir = DefaultInstallDir;
+                }
+
                 Paths.EnsureDataDir();
-                Log("INFO", string.Format("安装开始：Setup v{0}，来源 {1}", AppInfo.Version, Assembly.GetExecutingAssembly().Location));
+                Log("INFO", string.Format("安装开始：Setup v{0}，来源 {1}，目标 {2}，旧目录 {3}",
+                    AppInfo.Version, Assembly.GetExecutingAssembly().Location, installDir, previousDir));
 
                 Report(progress, 5, "正在关闭正在运行的程序…");
                 CloseRunningInstances();
@@ -120,16 +294,17 @@ namespace BatteryChargeLimit.Setup
                 }
 
                 Report(progress, 30, "正在复制程序文件…");
-                if (!Directory.Exists(Paths.InstallDir)) Directory.CreateDirectory(Paths.InstallDir);
-                ExtractPayload(PayloadApp, Paths.InstallExe);
-                ExtractPayload(PayloadCli, Paths.InstallCli);
-                ExtractPayload(PayloadLicense, Path.Combine(Paths.InstallDir, "LICENSE"));
-                ExtractPayload(PayloadDisclaimer, Path.Combine(Paths.InstallDir, "DISCLAIMER.md"));
-                Log("INFO", "已释放内嵌程序到 " + Paths.InstallDir);
+                if (!Directory.Exists(installDir)) Directory.CreateDirectory(installDir);
+                ExtractPayload(PayloadApp, Path.Combine(installDir, "BatteryChargeLimit.exe"));
+                ExtractPayload(PayloadCli, Path.Combine(installDir, "bcl.exe"));
+                ExtractPayload(PayloadLicense, Path.Combine(installDir, "LICENSE"));
+                ExtractPayload(PayloadDisclaimer, Path.Combine(installDir, "DISCLAIMER.md"));
+                Log("INFO", "已释放内嵌程序到 " + installDir);
 
                 Report(progress, 55, "正在注册并启动后台守护服务…");
                 string helperError;
-                if (!RunInstalledHelper("--install-service", out helperError))
+                string helperArgs = "--install-service --dir \"" + installDir + "\"";
+                if (!RunInstalledHelper(Path.Combine(installDir, "BatteryChargeLimit.exe"), helperArgs, out helperError))
                 {
                     error = "无法注册或启动后台守护服务：" + helperError;
                     Log("ERROR", error);
@@ -138,7 +313,7 @@ namespace BatteryChargeLimit.Setup
 
                 Report(progress, 75, "正在创建桌面和开始菜单快捷方式…");
                 string shortcutError;
-                if (!CreateShortcuts(createDesktopShortcut, createStartMenuShortcut, out shortcutError))
+                if (!CreateShortcuts(createDesktopShortcut, createStartMenuShortcut, installDir, out shortcutError))
                 {
                     error = "无法创建快捷方式：" + shortcutError;
                     Log("ERROR", error);
@@ -146,9 +321,18 @@ namespace BatteryChargeLimit.Setup
                 }
 
                 Report(progress, 88, "正在写入卸载信息…");
-                CopySelfToInstallDir();
-                RegisterUninstallEntry();
-                Log("INFO", "安装成功");
+                CopySelfToInstallDir(installDir);
+                RegisterUninstallEntry(installDir);
+
+                // If this was an upgrade/move from another folder, remove only the
+                // files we own there; unrelated files are left untouched.
+                if (previousDir.Length > 0 && !IsSameDir(previousDir, installDir))
+                {
+                    Log("INFO", "正在清理旧安装目录中的本软件文件：" + previousDir);
+                    CleanupOldInstallDir(previousDir, installDir);
+                }
+
+                Log("INFO", "安装成功，安装目录=" + installDir);
                 Report(progress, 100, "安装完成");
                 return true;
             }
@@ -168,15 +352,11 @@ namespace BatteryChargeLimit.Setup
                 try
                 {
                     if (process.Id == Process.GetCurrentProcess().Id) continue;
-                    if (process.MainWindowHandle == IntPtr.Zero) continue; // service and background processes are handled separately
+                    if (process.MainWindowHandle == IntPtr.Zero) continue; // service/background without a window
                     string path = "";
                     try { path = process.MainModule != null ? process.MainModule.FileName : ""; } catch { }
-                    bool ours = path.Length > 0 && path.StartsWith(Paths.InstallDir, StringComparison.OrdinalIgnoreCase);
-                    if (!ours)
-                    {
-                        string title = process.MainWindowTitle ?? "";
-                        ours = title.IndexOf("电池充电上限", StringComparison.Ordinal) >= 0;
-                    }
+                    string title = process.MainWindowTitle ?? "";
+                    bool ours = title.IndexOf("电池充电上限", StringComparison.Ordinal) >= 0 || path.IndexOf("BatteryChargeLimit.exe", StringComparison.OrdinalIgnoreCase) >= 0;
                     if (!ours) continue;
                     Log("INFO", "关闭正在运行的界面进程：" + path);
                     try { process.CloseMainWindow(); } catch { }
@@ -278,25 +458,25 @@ namespace BatteryChargeLimit.Setup
             throw last ?? new IOException("无法写入 " + destination);
         }
 
-        private static bool RunInstalledHelper(string arguments, out string error)
+        private static bool RunInstalledHelper(string helperExe, string arguments, out string error)
         {
             error = "";
-            if (!File.Exists(Paths.InstallExe))
-            {
-                error = "找不到已安装的主程序：" + Paths.InstallExe;
-                return false;
-            }
             try
             {
+                if (string.IsNullOrEmpty(helperExe) || !File.Exists(helperExe))
+                {
+                    error = "找不到已安装的主程序：" + helperExe;
+                    return false;
+                }
                 ProcessStartInfo psi = new ProcessStartInfo();
-                psi.FileName = Paths.InstallExe;
+                psi.FileName = helperExe;
                 psi.Arguments = arguments;
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
                 psi.WindowStyle = ProcessWindowStyle.Hidden;
                 using (Process process = Process.Start(psi))
                 {
-                    if (!process.WaitForExit(60000))
+                    if (!process.WaitForExit(90000))
                     {
                         try { process.Kill(); } catch { }
                         error = "守护服务助手超时（" + arguments + "）";
@@ -318,18 +498,81 @@ namespace BatteryChargeLimit.Setup
             }
         }
 
-        private static bool CreateShortcuts(bool desktop, bool startMenu, out string error)
+        private static void AddUniqueDirectory(List<string> dirs, string dir)
+        {
+            if (string.IsNullOrWhiteSpace(dir)) return;
+            try
+            {
+                string full = NormalizeDir(dir);
+                if (!Directory.Exists(full)) return;
+                foreach (string existing in dirs)
+                {
+                    if (IsSameDir(existing, full)) return;
+                }
+                dirs.Add(full);
+            }
+            catch { }
+        }
+
+        private static string[] GetDesktopDirectories()
+        {
+            List<string> dirs = new List<string>();
+            AddUniqueDirectory(dirs, Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory));
+            // Important on systems with a redirected desktop (e.g. D:\files\desktop):
+            // the public desktop may not be what the user actually sees.
+            AddUniqueDirectory(dirs, Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
+            return dirs.ToArray();
+        }
+
+        private static string[] GetStartMenuDirectories()
+        {
+            List<string> dirs = new List<string>();
+            string common = Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu);
+            if (!string.IsNullOrEmpty(common)) AddUniqueDirectory(dirs, Path.Combine(common, "Programs"));
+            string user = Environment.GetFolderPath(Environment.SpecialFolder.StartMenu);
+            if (!string.IsNullOrEmpty(user)) AddUniqueDirectory(dirs, Path.Combine(user, "Programs"));
+            return dirs.ToArray();
+        }
+
+        private static bool CreateShortcuts(bool desktop, bool startMenu, string installDir, out string error)
         {
             error = "";
             try
             {
-                string desktopDir = Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory);
-                string programsDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu), "Programs");
-                if (string.IsNullOrEmpty(desktopDir)) desktopDir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-                if (string.IsNullOrEmpty(programsDir)) programsDir = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
-                if (desktop) CreateOneShortcut(desktopDir, Paths.InstallExe);
-                if (startMenu) CreateOneShortcut(programsDir, Paths.InstallExe);
-                Log("INFO", string.Format("快捷方式：桌面={0}，开始菜单={1}", desktop, startMenu));
+                string target = Path.Combine(installDir, "BatteryChargeLimit.exe");
+                int requested = 0;
+                int created = 0;
+                List<string> failures = new List<string>();
+                if (desktop)
+                {
+                    foreach (string dir in GetDesktopDirectories())
+                    {
+                        requested++;
+                        try { CreateOneShortcut(dir, target); created++; }
+                        catch (Exception ex) { failures.Add(dir + "：" + ex.Message); Log("WARN", "创建桌面快捷方式失败：" + dir + "：" + ex.Message); }
+                    }
+                }
+                if (startMenu)
+                {
+                    foreach (string dir in GetStartMenuDirectories())
+                    {
+                        requested++;
+                        try { CreateOneShortcut(dir, target); created++; }
+                        catch (Exception ex) { failures.Add(dir + "：" + ex.Message); Log("WARN", "创建开始菜单快捷方式失败：" + dir + "：" + ex.Message); }
+                    }
+                }
+                if (requested == 0)
+                {
+                    if (!desktop && !startMenu) { Log("INFO", "未请求创建快捷方式"); return true; }
+                    error = "找不到可写入的桌面或开始菜单目录";
+                    return false;
+                }
+                if (created == 0)
+                {
+                    error = failures.Count > 0 ? string.Join("；", failures.ToArray()) : "无法创建快捷方式";
+                    return false;
+                }
+                Log("INFO", string.Format("快捷方式：桌面={0}，开始菜单={1}，成功 {2}/{3}", desktop, startMenu, created, requested));
                 return true;
             }
             catch (Exception ex)
@@ -346,7 +589,7 @@ namespace BatteryChargeLimit.Setup
             string linkPath = Path.Combine(directory, AppInfo.ProductName + ".lnk");
             if (File.Exists(linkPath))
             {
-                try { File.Delete(linkPath); } catch { }
+                try { File.SetAttributes(linkPath, FileAttributes.Normal); File.Delete(linkPath); } catch { }
             }
             Type shellType = Type.GetTypeFromProgID("WScript.Shell");
             if (shellType == null) throw new InvalidOperationException("WScript.Shell COM 组件不可用");
@@ -371,32 +614,38 @@ namespace BatteryChargeLimit.Setup
             Log("INFO", "快捷方式：" + linkPath);
         }
 
-        private static void CopySelfToInstallDir()
+        private static void CopySelfToInstallDir(string installDir)
         {
             string source = Assembly.GetExecutingAssembly().Location;
-            string target = Path.Combine(Paths.InstallDir, SetupExeName);
-            if (string.Equals(Path.GetFullPath(source), Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase)) return;
+            string target = Path.Combine(installDir, SetupExeName);
+            if (IsSameDir(source, target)) return;
             byte[] data = File.ReadAllBytes(source);
             WriteBytesWithRetry(target, data);
             Log("INFO", "已复制卸载程序到 " + target);
         }
 
-        private static void RegisterUninstallEntry()
+        private static void RegisterUninstallEntry(string installDir)
         {
             long totalBytes = 0;
-            foreach (string file in new string[] { Paths.InstallExe, Paths.InstallCli, Path.Combine(Paths.InstallDir, SetupExeName) })
+            foreach (string name in OwnedFileNames)
             {
-                try { if (File.Exists(file)) totalBytes += new FileInfo(file).Length; } catch { }
+                try
+                {
+                    string file = Path.Combine(installDir, name);
+                    if (File.Exists(file)) totalBytes += new FileInfo(file).Length;
+                }
+                catch { }
             }
             using (RegistryKey key = Registry.LocalMachine.CreateSubKey(UninstallRegistryPath))
             {
                 if (key == null) throw new InvalidOperationException("无法写入卸载注册表项");
-                string setupPath = Path.Combine(Paths.InstallDir, SetupExeName);
+                string setupPath = Path.Combine(installDir, SetupExeName);
+                string appExe = Path.Combine(installDir, "BatteryChargeLimit.exe");
                 key.SetValue("DisplayName", AppInfo.ProductName);
                 key.SetValue("DisplayVersion", AppInfo.Version);
                 key.SetValue("Publisher", "Battery Charge Limit");
-                key.SetValue("DisplayIcon", Paths.InstallExe + ",0");
-                key.SetValue("InstallLocation", Paths.InstallDir);
+                key.SetValue("DisplayIcon", appExe + ",0");
+                key.SetValue("InstallLocation", installDir);
                 key.SetValue("UninstallString", "\"" + setupPath + "\" --uninstall");
                 key.SetValue("QuietUninstallString", "\"" + setupPath + "\" --uninstall --silent");
                 key.SetValue("NoModify", 1, RegistryValueKind.DWord);
@@ -405,7 +654,7 @@ namespace BatteryChargeLimit.Setup
                 key.SetValue("EstimatedSize", (int)Math.Max(1, totalBytes / 1024), RegistryValueKind.DWord);
                 key.SetValue("Comments", "小米 / 红米笔记本充电上限、固件回读与后台自动守护（Windows 版）");
             }
-            Log("INFO", "已注册卸载信息");
+            Log("INFO", "已注册卸载信息，InstallLocation=" + installDir);
         }
 
         private static void UnregisterUninstallEntry()
@@ -414,25 +663,44 @@ namespace BatteryChargeLimit.Setup
             catch (Exception ex) { Log("WARN", "删除卸载注册表项失败：" + ex.Message); }
         }
 
+        private static void CleanupOldInstallDir(string oldDir, string newDir)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(oldDir) || IsSameDir(oldDir, newDir)) return;
+                string root = Path.GetPathRoot(oldDir);
+                if (string.Equals(NormalizeForCompare(oldDir), NormalizeForCompare(root), StringComparison.OrdinalIgnoreCase)) return;
+                string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+                if (!string.IsNullOrEmpty(windows) && (IsSameDir(oldDir, windows) || IsUnder(oldDir, windows))) return;
+                if (!Directory.Exists(oldDir)) return;
+                bool ok = DeleteOwnedFiles(oldDir, null);
+                TryRemoveEmptyDirectory(oldDir);
+                Log(ok ? "INFO" : "WARN", "清理旧安装目录 " + oldDir + (ok ? " 完成" : " 时有文件未能删除"));
+            }
+            catch (Exception ex) { Log("WARN", "清理旧安装目录失败：" + ex.Message); }
+        }
+
         // ------------------------------------------------------------------ uninstall
 
-        public static bool Uninstall(bool removeData, Action<int, string> progress, out string error)
+        public static bool Uninstall(bool removeData, string requestedInstallDir, Action<int, string> progress, out string error)
         {
             error = "";
             _logDisabled = false;
             var warnings = new List<string>();
             try
             {
-                Log("INFO", "卸载开始：Setup v" + AppInfo.Version);
+                string installDir = ResolveUninstallDir(requestedInstallDir);
+                Log("INFO", "卸载开始：Setup v" + AppInfo.Version + "，安装目录 " + installDir);
                 Report(progress, 10, "正在关闭正在运行的程序…");
                 CloseRunningInstances();
 
                 Report(progress, 25, "正在停止并移除后台守护服务…");
                 bool serviceRemoved = true;
-                if (File.Exists(Paths.InstallExe))
+                string helperExe = Path.Combine(installDir, "BatteryChargeLimit.exe");
+                if (File.Exists(helperExe))
                 {
                     string helperError;
-                    if (!RunInstalledHelper("--uninstall-service", out helperError))
+                    if (!RunInstalledHelper(helperExe, "--uninstall-service", out helperError))
                     {
                         Log("WARN", "卸载助手失败，尝试直接移除服务：" + helperError);
                         serviceRemoved = RemoveServiceDirect(out helperError);
@@ -452,20 +720,22 @@ namespace BatteryChargeLimit.Setup
 
                 Report(progress, 65, "正在删除程序文件…");
                 string currentExe = Assembly.GetExecutingAssembly().Location;
-                bool selfInsideInstallDir = currentExe.StartsWith(Paths.InstallDir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
+                bool selfInsideInstallDir = IsUnder(currentExe, installDir);
                 bool filesClean = true;
-                if (Directory.Exists(Paths.InstallDir))
+                if (Directory.Exists(installDir))
                 {
+                    // Remove ONLY files this installer owns. Other user files in the
+                    // directory are never touched, and the folder is removed only if empty.
+                    filesClean = DeleteOwnedFiles(installDir, selfInsideInstallDir ? currentExe : null);
+                    if (!filesClean) warnings.Add("部分程序文件未能删除：" + installDir);
                     if (selfInsideInstallDir)
                     {
-                        DeleteInstallDirExceptSelf(currentExe);
-                        ScheduleSelfCleanup(Paths.InstallDir, currentExe);
-                        Log("INFO", "已安排退出后清理安装目录：" + Paths.InstallDir);
+                        ScheduleSelfCleanup(installDir, currentExe);
+                        Log("INFO", "已安排退出后清理自身与空目录：" + installDir);
                     }
                     else
                     {
-                        filesClean = DeleteDirectoryWithRetry(Paths.InstallDir, 15);
-                        if (!filesClean) warnings.Add("程序文件未能完全删除：" + Paths.InstallDir);
+                        TryRemoveEmptyDirectory(installDir);
                     }
                 }
 
@@ -490,7 +760,6 @@ namespace BatteryChargeLimit.Setup
                 }
                 if (warnings.Count > 0)
                 {
-                    // Non-fatal (for example a shortcut could not be removed).
                     Log("WARN", string.Join("；", warnings.ToArray()));
                 }
                 Log("INFO", "卸载成功");
@@ -557,27 +826,59 @@ namespace BatteryChargeLimit.Setup
                 string link = Path.Combine(directory, product);
                 try
                 {
-                    if (File.Exists(link)) File.Delete(link);
+                    if (File.Exists(link))
+                    {
+                        File.SetAttributes(link, FileAttributes.Normal);
+                        File.Delete(link);
+                    }
                 }
                 catch (Exception ex) { Log("WARN", "删除快捷方式失败：" + link + "：" + ex.Message); }
             }
         }
 
-        private static void DeleteInstallDirExceptSelf(string keepFile)
+        private static bool DeleteOwnedFiles(string installDir, string skipFile)
         {
-            try
+            bool allDeleted = true;
+            foreach (string name in OwnedFileNames)
             {
-                foreach (string file in Directory.GetFiles(Paths.InstallDir))
+                string path = Path.Combine(installDir, name);
+                if (!File.Exists(path)) continue;
+                if (!string.IsNullOrEmpty(skipFile) && IsSameDir(path, skipFile)) continue;
+                bool deleted = false;
+                for (int i = 0; i < 15; i++)
                 {
-                    if (string.Equals(file, keepFile, StringComparison.OrdinalIgnoreCase)) continue;
-                    try { File.Delete(file); } catch { }
+                    try
+                    {
+                        File.SetAttributes(path, FileAttributes.Normal);
+                        File.Delete(path);
+                        if (!File.Exists(path)) { deleted = true; break; }
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                    Thread.Sleep(300);
                 }
-                foreach (string dir in Directory.GetDirectories(Paths.InstallDir))
+                if (!deleted)
                 {
-                    try { Directory.Delete(dir, true); } catch { }
+                    allDeleted = false;
+                    Log("WARN", "无法删除程序文件：" + path);
                 }
             }
-            catch (Exception ex) { Log("WARN", "预清理安装目录失败：" + ex.Message); }
+            return allDeleted;
+        }
+
+        private static void TryRemoveEmptyDirectory(string directory)
+        {
+            for (int i = 0; i < 8; i++)
+            {
+                if (!Directory.Exists(directory)) return;
+                try
+                {
+                    Directory.Delete(directory, false); // non-recursive: never delete unrelated files
+                    return;
+                }
+                catch (IOException) { Thread.Sleep(250); }
+                catch (UnauthorizedAccessException) { Thread.Sleep(250); }
+            }
         }
 
         private static bool DeleteDirectoryWithRetry(string directory, int attempts)
@@ -597,9 +898,9 @@ namespace BatteryChargeLimit.Setup
 
         private static void ScheduleSelfCleanup(string directory, string currentExe)
         {
-            // The running Setup has to remove itself; let a hidden cmd wait a moment
-            // for this process to exit, then delete the copied Setup exe and folder.
-            string command = string.Format("/c ping -n 3 127.0.0.1 >nul & del /f /q \"{0}\" & rmdir /s /q \"{1}\"", currentExe, directory.TrimEnd('\\'));
+            // Remove the running Setup exe after exit, then remove the folder only if
+            // it is empty (rmdir without /s) so unrelated user files are preserved.
+            string command = string.Format("/c ping -n 3 127.0.0.1 >nul & del /f /q \"{0}\" & rmdir /q \"{1}\"", currentExe, directory.TrimEnd('\\'));
             try
             {
                 ProcessStartInfo psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), command);
@@ -611,13 +912,15 @@ namespace BatteryChargeLimit.Setup
             catch (Exception ex) { Log("WARN", "安排自清理失败：" + ex.Message); }
         }
 
-        public static bool LaunchApp()
+        public static bool LaunchApp(string installDir)
         {
             try
             {
-                if (!File.Exists(Paths.InstallExe)) return false;
+                if (string.IsNullOrWhiteSpace(installDir)) installDir = ResolveInstallDir(null);
+                string exe = Path.Combine(installDir, "BatteryChargeLimit.exe");
+                if (!File.Exists(exe)) return false;
                 // Launch through the shell so the app runs with the user's normal token.
-                ProcessStartInfo psi = new ProcessStartInfo("explorer.exe", "\"" + Paths.InstallExe + "\"");
+                ProcessStartInfo psi = new ProcessStartInfo("explorer.exe", "\"" + exe + "\"");
                 psi.UseShellExecute = true;
                 Process.Start(psi);
                 return true;

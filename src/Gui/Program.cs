@@ -21,8 +21,10 @@ namespace BatteryChargeLimit.Gui
             {
                 int limit;
                 bool limitProvided = TryGetLimit(args, out limit);
+                string targetDir;
+                TryGetOption(args, "--dir", out targetDir);
                 string error;
-                bool ok = BatteryChargeLimit.Core.ServiceInstaller.InstallAndStart(limitProvided, limit, out error);
+                bool ok = BatteryChargeLimit.Core.ServiceInstaller.InstallAndStart(limitProvided, limit, targetDir, out error);
                 return ok ? 0 : 1;
             }
 
@@ -64,6 +66,21 @@ namespace BatteryChargeLimit.Gui
                 if (string.Equals(args[i], "--limit", StringComparison.OrdinalIgnoreCase))
                 {
                     int.TryParse(args[i + 1], out limit);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool TryGetOption(string[] args, string option, out string value)
+        {
+            value = null;
+            if (args == null) return false;
+            for (int i = 0; i < args.Length - 1; i++)
+            {
+                if (string.Equals(args[i], option, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = args[i + 1];
                     return true;
                 }
             }

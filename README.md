@@ -8,7 +8,7 @@
 - **Windows 11 Fluent 界面**：浅色 Mica 风格、跟随系统强调色（本机为微软蓝 `#0078D4`）、`Segoe UI Variable` + 微软雅黑 UI、设置卡片、单选/开关/按钮均按 WinUI 规格；左侧导航为 电池 / 性能 / 诊断 / 关于。
 - **充电上限**：六档（40 / 50 / 60 / 70 / 80 / 100%），写入后从固件回读校验；后台守护服务每 2 秒校验一次，开机、唤醒、电源切换或 EC 重置后自动恢复。
 - **性能模式**：读取并切换固件性能档位（`CMD 0x08`），写入后回读；档位按供电与适配器能力提供——**电池：智能 / 快速 / 节能；100W PD 等非 140W 适配器：安静 / 智能 / 快速；140W 适配器：安静 / 智能 / 狂暴**。详见 [性能模式说明](docs/performance-modes.md)。
-- **单文件 EXE 安装器**：`BatteryChargeLimit-Setup-1.1.0.exe` 内嵌主程序、CLI、LICENSE 与 DISCLAIMER.md；标准安装向导（欢迎 → 许可协议 → 安装选项 → 进度 → 完成），默认创建**桌面图标**、开始菜单快捷方式，并注册到 Windows“应用和功能”。
+- **单文件 EXE 安装器**：`BatteryChargeLimit-Setup-1.1.0.exe` 内嵌主程序、CLI、LICENSE 与 DISCLAIMER.md；标准安装向导（欢迎 → 许可协议 → 安装选项 → 进度 → 完成）。安装选项页可**直接编辑或用“浏览…”选择安装目录**（默认 `C:\Program Files\BatteryChargeLimit`），默认创建**桌面图标**、开始菜单快捷方式，并注册到 Windows“应用和功能”。
 - **命令行 `bcl`**：普通终端即可使用（无需管理员），支持充电上限、性能模式、自动应用、状态、自检、重新应用。
 - **无需内核驱动 / DKMS / Secure Boot / MOK / WebView**：只调用厂商 ACPI-WMI 接口 `MiCommonInterface.MiInterface`。
 
@@ -30,7 +30,7 @@
 
 1. **欢迎页** → “下一步”；
 2. **许可协议**：阅读非商业许可协议（NCL-1.0）摘要与免责提示，勾选“我接受非商业许可协议并已知悉免责声明”后才能继续；
-3. **安装选项**：确认安装位置 `C:\Program Files\BatteryChargeLimit`，选择“创建桌面快捷方式”“创建开始菜单快捷方式”（默认都勾选）；
+3. **安装选项**：确认或修改安装位置（默认 `C:\Program Files\BatteryChargeLimit`；可在输入框中直接编辑，或点击“浏览…”选择任意可写目录，例如 `D:\software\UserApps\BatteryChargeLimit`），选择“创建桌面快捷方式”“创建开始菜单快捷方式”（默认都勾选）；
 4. **安装**：UAC 管理员授权 → 释放程序文件、`LICENSE`、`DISCLAIMER.md`、bcl.exe，注册并启动守护服务，创建快捷方式，写入“应用和功能”卸载项，复制卸载程序；
 5. **完成页**：可勾选“启动 电池充电上限”，点击“完成”打开应用。
 
@@ -40,12 +40,13 @@
 
 - 自动关闭正在运行的旧版界面并停止旧守护服务（升级/覆盖安装时）；
 - 保留已有设置、日志与自动应用状态；首次安装默认上限 **80%**、自动应用开启；
+- **支持自定义安装目录**：安装选项页的“安装位置”可编辑/浏览选择；所选目录写入卸载注册表的 `InstallLocation`，服务可执行文件、快捷方式、`bcl.exe` 与卸载程序都使用该目录。更改目录重新安装时，会迁移程序并清理旧目录中属于本软件的文件；
 - 复制 `BatteryChargeLimit.Setup.exe` 到安装目录，作为未来的标准卸载程序；
 - 在注册表 `HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\BatteryChargeLimit` 注册：显示名、版本、发布者、图标、安装位置、卸载命令、预计大小等。
 
 ### 桌面图标与快捷方式
 
-- 安装后桌面出现 **“电池充电上限”** 图标（使用应用图标，目标为安装目录中的 exe）；开始菜单 Programs 下同样创建。
+- 安装后桌面出现 **“电池充电上限”** 图标（使用应用图标，目标为安装目录中的 exe）；开始菜单 Programs 下同样创建。桌面快捷方式会同时写入公共桌面与当前用户的实际桌面（例如桌面被重定向到 `D:\files\desktop` 时，两处都会创建）；开始菜单同理同时写入公共与当前用户 Programs。
 - 可通过安装选项页取消（默认创建）；**静默安装始终创建桌面与开始菜单快捷方式**。
 - 升级/重装会刷新快捷方式；卸载会移除它们。
 
@@ -54,10 +55,12 @@
 ```powershell
 # 静默安装（默认创建桌面+开始菜单快捷方式，不自动启动界面）
 .\BatteryChargeLimit-Setup-1.1.0.exe --silent
+# 静默安装到指定目录（不指定 --dir 时沿用上次安装目录，首次安装为 Program Files 默认目录）
+.\BatteryChargeLimit-Setup-1.1.0.exe --silent --dir "D:\software\UserApps\BatteryChargeLimit"
 # 静默卸载（保留设置与日志）
-"C:\Program Files\BatteryChargeLimit\BatteryChargeLimit.Setup.exe" --uninstall --silent
+"D:\software\UserApps\BatteryChargeLimit\BatteryChargeLimit.Setup.exe" --uninstall --silent
 # 静默卸载并删除设置与日志
-"C:\Program Files\BatteryChargeLimit\BatteryChargeLimit.Setup.exe" --uninstall --silent --purge
+"D:\software\UserApps\BatteryChargeLimit\BatteryChargeLimit.Setup.exe" --uninstall --silent --purge
 ```
 
 静默模式返回码：`0` 成功，`1` 失败；日志写入 `C:\ProgramData\BatteryChargeLimit\setup.log` 与 `install.log`。
@@ -65,13 +68,15 @@
 
 ### 安装位置与文件
 
+> 默认安装目录为 `C:\Program Files\BatteryChargeLimit`；安装选项页可改为任意可写目录（如 `D:\software\UserApps\BatteryChargeLimit`）。实际目录记录在 `HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\BatteryChargeLimit` 的 `InstallLocation`，下文用 `<安装目录>` 表示。
+
 | 路径 | 作用 |
 | --- | --- |
-| `C:\Program Files\BatteryChargeLimit\BatteryChargeLimit.exe` | Fluent 图形界面 + 托盘；`--service` 为服务入口 |
-| `C:\Program Files\BatteryChargeLimit\bcl.exe` | 命令行客户端 |
-| `C:\Program Files\BatteryChargeLimit\BatteryChargeLimit.Setup.exe` | 安装/卸载程序（“应用和功能”卸载项调用） |
-| `C:\Program Files\BatteryChargeLimit\LICENSE` | 非商业许可协议（NCL-1.0）全文 |
-| `C:\Program Files\BatteryChargeLimit\DISCLAIMER.md` | 免责声明全文 |
+| `<安装目录>\BatteryChargeLimit.exe` | Fluent 图形界面 + 托盘；`--service` 为服务入口 |
+| `<安装目录>\bcl.exe` | 命令行客户端 |
+| `<安装目录>\BatteryChargeLimit.Setup.exe` | 安装/卸载程序（“应用和功能”卸载项调用） |
+| `<安装目录>\LICENSE` | 非商业许可协议（NCL-1.0）全文 |
+| `<安装目录>\DISCLAIMER.md` | 免责声明全文 |
 | `C:\ProgramData\BatteryChargeLimit\settings.json` | 充电上限与自动应用开关 |
 | `C:\ProgramData\BatteryChargeLimit\status.json` | 守护服务状态（约每 2 秒更新） |
 | `C:\ProgramData\BatteryChargeLimit\guard.log` | 守护/充电/性能操作日志（>1 MB 轮转 `.1`） |
@@ -158,10 +163,11 @@
 
 ## 四、命令行 `bcl`
 
-安装后位于 `C:\Program Files\BatteryChargeLimit\bcl.exe`。普通终端即可（无需管理员）；如需直接输入 `bcl`，把该目录加入 PATH 或使用完整路径。
+安装后位于 `<安装目录>\bcl.exe`。普通终端即可（无需管理员）；如需直接输入 `bcl`，把该目录加入 PATH 或使用完整路径。下面的 `$bcl` 会自动读取注册表中的实际安装目录（默认安装时为 `C:\Program Files\BatteryChargeLimit`）。
 
 ```powershell
-$bcl = "C:\Program Files\BatteryChargeLimit\bcl.exe"
+$installDir = (Get-ItemProperty "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\BatteryChargeLimit").InstallLocation
+$bcl = Join-Path $installDir "bcl.exe"
 
 & $bcl status              # 设定/固件回读/性能模式/电量/守护状态
 & $bcl 80                  # 限制充电到 80%
@@ -234,7 +240,8 @@ $bcl = "C:\Program Files\BatteryChargeLimit\bcl.exe"
 ## 六、自检与排查
 
 ```powershell
-& "C:\Program Files\BatteryChargeLimit\bcl.exe" test
+$installDir = (Get-ItemProperty "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\BatteryChargeLimit").InstallLocation
+& (Join-Path $installDir "bcl.exe") test
 ```
 
 自检为只读，不会改变阈值；正常时约 10 项全部 `[ OK ]`。`最近一次应用` 仅在本次服务启动后有写入时出现；“自动重新应用”在暂停时按设计显示 `[WARN]`，不算失败。GUI 诊断页提供同样信息与“立即重新应用”。
@@ -249,7 +256,7 @@ $bcl = "C:\Program Files\BatteryChargeLimit\bcl.exe"
 | 找不到 MiCommonInterface | 非受支持的机型/固件或 WMI 异常；管理员终端 `Get-CimInstance -Namespace root\wmi -ClassName MiCommonInterface` 检查。 |
 | 安装/卸载失败 | 查看 `C:\ProgramData\BatteryChargeLimit\setup.log`、`install.log`；确认没有安全软件拦截；Setup 界面错误页会显示日志路径并可“重试”。 |
 | “应用和功能”里图标/版本不对 | 重新运行 Setup 更新；注册表项由安装器写入。 |
-| 安装后桌面没有图标 | 安装选项页是否取消了“创建桌面快捷方式”；重新运行 Setup 并勾选，或静默安装；快捷方式位于公共桌面 `C:\Users\Public\Desktop\电池充电上限.lnk`。 |
+| 安装后桌面没有图标 | 安装选项页是否取消了“创建桌面快捷方式”；重新运行 Setup 并勾选，或静默安装。快捷方式会同时写入公共桌面 `C:\Users\Public\Desktop\电池充电上限.lnk` 与当前用户的实际桌面（例如 `D:\files\desktop`）。 |
 
 手动检查：
 
@@ -258,7 +265,7 @@ sc.exe query BatteryChargeLimitGuard
 Get-Content "$env:ProgramData\BatteryChargeLimit\guard.log" -Tail 20 -Encoding UTF8
 Get-Content "$env:ProgramData\BatteryChargeLimit\status.json" -Raw -Encoding UTF8
 Get-ItemProperty "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\BatteryChargeLimit"
-Get-ChildItem "C:\Program Files\BatteryChargeLimit"
+Get-ChildItem $installDir
 ```
 
 > Windows PowerShell 5.1 读取 UTF-8 无 BOM 的日志/状态时请加 `-Encoding UTF8`。
@@ -270,9 +277,10 @@ Get-ChildItem "C:\Program Files\BatteryChargeLimit"
 标准方式：**设置 → 应用 → 已安装的应用 → 电池充电上限 → 卸载**；Windows 会调用安装目录中的 `BatteryChargeLimit.Setup.exe --uninstall` 并弹出 Fluent 卸载向导。
 
 - 卸载器会关闭运行中的界面、停止并移除守护服务、删除桌面与开始菜单快捷方式、删除程序文件与“应用和功能”注册项。
+- **只删除本软件自己的文件**（`BatteryChargeLimit.exe`、`bcl.exe`、`BatteryChargeLimit.Setup.exe`、`LICENSE`、`DISCLAIMER.md`）；若安装目录中还有用户自己的其它文件，会原样保留，并且仅当目录为空时才移除该目录。
 - 卸载页可勾选“同时删除设置与日志（C:\ProgramData\BatteryChargeLimit）”；默认保留设置与日志。
 - 固件会保留当前充电上限与性能档位，卸载后不再自动维护；需要恢复 100% 充电时请先在应用中选择“不限制”并应用，或卸载后重装设为 100%。
-- 卸载程序自身会在退出后自动删除安装目录（通过一个隐藏的延迟清理命令完成）；若目录仍短暂存在，稍等几秒即可。
+- 卸载程序自身会在退出后删除自身文件，并在目录为空时移除安装目录（通过一个隐藏的延迟清理命令完成，不做递归删除）；若目录仍短暂存在，稍等几秒即可。
 - 命令行：`"...\BatteryChargeLimit.Setup.exe" --uninstall [--silent] [--purge]`。
 
 ---
@@ -317,7 +325,7 @@ dist\          构建产物（Setup 安装器 + 文档）
 - **支持范围（仅限本机型号）**：只支持 **REDMI Book Pro 16 2025（TM2409）** 的 Bitland MIFS `MiCommonInterface` 协议，本机已实测充电与电池下性能三档。其他机型的档位集合与协议实现不同（例如有的只接受 Balance/Quiet），本应用针对 TM2409 固定呈现策略，**不支持其他型号，也不提供跨机型适配**；如非本机型号，错误会显示固件/回读结果。
 - **性能模式仅在当前供电策略下展示三档**；固件实际接受更多代码（CLI 可显式写），不提供任意 TDP。
 - **未在本次测试中验证**：各性能档位的实际 PL1/CPU 功耗、温度与风扇噪音曲线（仅验证档位写入、固件回读与充电状态；充电功率不等同于 CPU PL1）；性能模式的自动恢复（未设计，避免冲突，防与 Fn+K/小米电脑管家冲突）。
-- **标准安装器的 GUI 点击测试**：受提权窗口自动化限制，安装向导的欢迎/许可/完成页已实际渲染检查，选项页与最终“完成→启动”点击未逐步自动化；静默安装/升级/卸载、快捷方式、注册表项与服务端到端已验证。安装器逻辑走同一套已验证的 SetupEngine。
+- **标准安装器的 GUI 点击测试**：受提权窗口自动化限制，安装向导的欢迎/许可/完成页已实际渲染检查；带可编辑安装路径与“浏览…”按钮的选项页、最终“完成→启动”点击未逐步自动化。自定义路径的选择结果由安装引擎通过 `--dir` 端到端验证（见下方验证摘要）；GUI 选项页与静默模式共用同一套 `SetupEngine.Install` / `ValidateInstallDir`。
 - **界面为中文**；浅色主题，跟随系统强调色；不提供深色主题切换。自绘 UI 无 UI Automation 控件树（键盘快捷键已提供）。
 - **卸载/重装清理**：安装器与卸载器通过隐藏 cmd 延迟删除自身/目录，某些安全软件可能拦截；若残留安装目录，稍后手动删除即可（README 排查节说明）。
 
@@ -325,8 +333,10 @@ dist\          构建产物（Setup 安装器 + 文档）
 
 ## 十、验证摘要（2026-12-28，本机）
 
-- **安装器 v1.1.0**：从 v1.0.0 旧安装**静默升级成功**；保留设置（80%、自动开启）；桌面/开始菜单快捷方式指向新 exe；`应用和功能` 注册信息正确；`BatteryChargeLimit.Setup.exe` 复制到安装目录。
-- **静默卸载**：服务、安装目录、快捷方式、卸载注册项全部移除，配置/日志按默认保留；随后可重新安装。
+- **安装器 v1.1.0（自定义安装目录）**：从 `C:\Program Files\BatteryChargeLimit` **静默迁移安装**到 `D:\software\UserApps\BatteryChargeLimit`（`--dir`）；保留设置（80%、自动开启）；服务 `BatteryChargeLimitGuard` 的 `binPath`、卸载注册表 `InstallLocation` / `DisplayIcon` / `UninstallString` / `QuietUninstallString`、应用内“打开安装目录”均解析到新目录；旧目录中本软件文件已清理且空目录已移除；4 个快捷方式（公共桌面、实际桌面 `D:\files\desktop`、公共/用户开始菜单）全部指向新 exe；`bcl test` 9 项全部通过。
+- **卸载安全与重装**：安装目录内放置 `user-keep.txt` 后运行安装目录内 `Setup.exe --uninstall --silent`，服务、卸载注册表、4 个快捷方式、本软件文件与本程序自身均被移除，`user-keep.txt` 原样保留且目录不被递归删除；配置/日志按默认保留。随后重装到同一目录，`user-keep.txt` 仍保留，服务和快捷方式恢复；测试文件已手动清理。
+- **安装器早期验证**：从 v1.0.0 旧安装静默升级成功；桌面/开始菜单快捷方式指向安装目录 exe；卸载注册信息正确；`BatteryChargeLimit.Setup.exe` 复制到安装目录。
+- **标准卸载**：旧版 `Program Files` 安装的静默卸载已验证服务、安装目录、快捷方式、卸载注册项全部移除，配置/日志按默认保留。
 - **充电上限**：六档全部回读一致；80% 时充电约 7.6 W → 0，恢复 100% 后重新充电；外部改写后约 1 秒内自动恢复 80%。
 - **性能模式（三阶段现场实测，界面点击 + 服务/固件回读）**：
   - 电池供电：菜单 智能 / 快速 / 节能；点击快速 → `0x03`、节能 → `0x0A`、智能 → `0x09`，全部通过；

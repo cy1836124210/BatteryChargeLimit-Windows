@@ -16,10 +16,12 @@ namespace BatteryChargeLimit.Setup
             {
                 if (silent)
                 {
+                    string requestedDir;
+                    TryGetOption(args, "--dir", out requestedDir);
                     string error;
                     bool ok;
-                    if (uninstall) ok = SetupEngine.Uninstall(HasFlag(args, "--purge"), null, out error);
-                    else ok = SetupEngine.Install(true, true, null, out error);
+                    if (uninstall) ok = SetupEngine.Uninstall(HasFlag(args, "--purge"), requestedDir, null, out error);
+                    else ok = SetupEngine.Install(true, true, requestedDir, null, out error);
                     return ok ? 0 : 1;
                 }
 
@@ -50,6 +52,21 @@ namespace BatteryChargeLimit.Setup
             for (int i = 0; i < args.Length; i++)
             {
                 if (string.Equals(args[i], flag, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
+
+        private static bool TryGetOption(string[] args, string option, out string value)
+        {
+            value = null;
+            if (args == null) return false;
+            for (int i = 0; i < args.Length - 1; i++)
+            {
+                if (string.Equals(args[i], option, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = args[i + 1];
+                    return true;
+                }
             }
             return false;
         }

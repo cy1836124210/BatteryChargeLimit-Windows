@@ -79,11 +79,22 @@ namespace BatteryChargeLimit.Core
         }
 
         /// <summary>
-        /// Copies the current executable to Program Files (unless already there),
-        /// writes initial settings, registers the service and starts it.
+        /// Installs the guard service for the default/registered install directory.
         /// Must run elevated. Never throws.
         /// </summary>
         public static bool InstallAndStart(bool limitProvided, int limit, out string error)
+        {
+            return InstallAndStart(limitProvided, limit, null, out error);
+        }
+
+        /// <summary>
+        /// Copies the current executable to targetDir (unless already there), writes
+        /// initial settings, registers the service at targetDir and starts it.
+        /// Setup passes its user-selected directory via --dir; in-app repair leaves
+        /// targetDir null and uses the registered/default directory.
+        /// Must run elevated. Never throws.
+        /// </summary>
+        public static bool InstallAndStart(bool limitProvided, int limit, string targetDir, out string error)
         {
             error = "";
             try
@@ -101,7 +112,10 @@ namespace BatteryChargeLimit.Core
 
                 string sourceExe = Assembly.GetExecutingAssembly().Location;
                 string sourceDir = Path.GetDirectoryName(sourceExe);
-                string targetExe = Paths.InstallExe;
+                string installDir = string.IsNullOrWhiteSpace(targetDir) ? Paths.InstallDir : Path.GetFullPath(targetDir);
+                if (installDir.Length > 3) installDir = installDir.TrimEnd('\\', '/');
+                string targetExe = Path.Combine(installDir, "BatteryChargeLimit.exe");
+                string targetCli = Path.Combine(installDir, "bcl.exe");
 
                 bool running;
                 bool installedBefore = IsInstalled(out running);
@@ -121,15 +135,15 @@ namespace BatteryChargeLimit.Core
                 {
                     try
                     {
-                        if (!Directory.Exists(Paths.InstallDir)) Directory.CreateDirectory(Paths.InstallDir);
+                        if (!Directory.Exists(installDir)) Directory.CreateDirectory(installDir);
                         CopyWithRetry(sourceExe, targetExe);
                         LogInstaller("INFO", "已复制主程序到 " + targetExe);
 
                         string sourceCli = Path.Combine(sourceDir, "bcl.exe");
-                        if (File.Exists(sourceCli) && !string.Equals(Path.GetFullPath(sourceCli), Path.GetFullPath(Paths.InstallCli), StringComparison.OrdinalIgnoreCase))
+                        if (File.Exists(sourceCli) && !string.Equals(Path.GetFullPath(sourceCli), Path.GetFullPath(targetCli), StringComparison.OrdinalIgnoreCase))
                         {
-                            CopyWithRetry(sourceCli, Paths.InstallCli);
-                            LogInstaller("INFO", "已复制命令行工具到 " + Paths.InstallCli);
+                            CopyWithRetry(sourceCli, targetCli);
+                            LogInstaller("INFO", "已复制命令行工具到 " + targetCli);
                         }
                     }
                     catch (Exception ex)
@@ -155,7 +169,7 @@ namespace BatteryChargeLimit.Core
                     LogInstaller("INFO", string.Format("已写入设置：上限 {0}%，自动应用 {1}", settings.LimitPercent, settings.AutoApply));
                 }
 
-                string binPath = "\"" + Paths.InstallExe + "\" --service";
+                string binPath = "\"" + targetExe + "\" --service";
                 string createArgs = "create " + AppInfo.ServiceName
                     + " binPath= \"" + binPath.Replace("\"", "\\\"") + "\""
                     + " start= auto"
