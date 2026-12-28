@@ -1,0 +1,11 @@
+# Build artifacts and local release bundles
+/build/
+/dist/
+/*.zip
+*.log
+*.tmp
+
+# Local tooling and secrets — never commit these
+/.secrets/
+/.github_token*
+/.ptc-repl-*
