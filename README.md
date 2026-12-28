@@ -347,6 +347,8 @@ dist\          构建产物（Setup 安装器 + 文档）
 - [ZhaoBan1124/Xiaomi-LocalPerformance](https://github.com/ZhaoBan1124/Xiaomi-LocalPerformance)：TM2409 上复用原厂组件的方案参考
 - 其他：`Xiaomi PC Manager Lite` 等社区项目
 
+**协助者**：DeepSeek（本项目开发协助）
+
 ### 许可与免责声明
 
 本项目采用 [非商业许可协议（NCL-1.0）](LICENSE)：源码公开，允许个人学习、研究、审计及**非商业用途**下的使用、修改与分发；**禁止任何商业用途**（销售、收费分发、商用集成、付费托管/SaaS、企业商业部署等），商业使用需另行取得书面授权。因限制商业用途，本许可不属于 OSI 认证的开源许可。
